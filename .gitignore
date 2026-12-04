@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Swift / Xcode build output
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.dSYM/
+
+# Local binaries
+/dvdaemon
+*.o
+
+# Local config and secrets
+/config.json
+*.local.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.claude/settings.local.json
