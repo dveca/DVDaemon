@@ -21,3 +21,4 @@ xcuserdata/
 *.key
 *.p12
 .claude/settings.local.json
+.vscode/
