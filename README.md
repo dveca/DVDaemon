@@ -23,6 +23,21 @@ It restarts after a failure, not after a clean exit.
 as a whole. Check with `dvdaemon --check-config`. Each hotkey has `enabled`,
 `keyCode`, and `modifiers` (`control`, `option`, `command`, `shift`).
 
+### Custom hotkeys
+
+Add entries to `hotkeys.custom`. All five fields are required:
+
+```json
+"custom": [
+	{ "name": "New Terminal Window", "enabled": true, "keyCode": 17,
+		"modifiers": ["control", "option", "command"], "command": "open -na Terminal" }
+]
+```
+
+Commands run with `/bin/zsh -c` from your home folder, with the LaunchAgent's
+limited `PATH` (use full paths for Homebrew tools). Invalid entries are skipped
+and logged. Restarting the agent may stop commands that are still running.
+
 ## Adding a handler
 
 See `Sources/dvdaemon/Core/EventHandler.swift`.
