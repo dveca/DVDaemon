@@ -1,9 +1,15 @@
+import DVDaemonShared
 import AppKit
 import CoreGraphics
 
 enum HotkeyAction: String, CaseIterable {
 	case openSystemSettings
 	case quitAllApps
+	// These act on the folder of the front Finder window.
+	case newTextFile
+	case openTerminalHere
+	case copyFolderPath
+	case toggleHiddenFiles
 }
 
 let modifierFlags: [(name: String, flag: CGEventFlags)] = [
@@ -60,7 +66,11 @@ private func parseModifiers(_ names: [String], _ name: String) throws -> CGEvent
 struct HotkeyConfig {
 	var bindings: [HotkeyAction: Hotkey] = [
 		.openSystemSettings: Hotkey(keyCode: 1),
-		.quitAllApps: Hotkey(keyCode: 12)
+		.quitAllApps: Hotkey(keyCode: 12),
+		.newTextFile: Hotkey(enabled: false, keyCode: 45),
+		.openTerminalHere: Hotkey(enabled: false, keyCode: 31),
+		.copyFolderPath: Hotkey(enabled: false, keyCode: 8),
+		.toggleHiddenFiles: Hotkey(enabled: false, keyCode: 4)
 	]
 	var custom: [CustomHotkey] = []
 
@@ -167,6 +177,11 @@ struct HotkeyConfig {
 final class HotkeyHandler: EventHandler {
 	let eventTypes: [CGEventType] = [.keyDown]
 	private var config = HotkeyConfig()
+	private let finder: FinderActions
+
+	init(finder: FinderActions) {
+		self.finder = finder
+	}
 
 	func apply(_ appConfig: AppConfig) {
 		config = appConfig.hotkeys
@@ -226,6 +241,14 @@ final class HotkeyHandler: EventHandler {
 			openSystemSettings()
 		case .quitAllApps:
 			quitAllApps()
+		case .newTextFile:
+			finder.newTextFileHere()
+		case .openTerminalHere:
+			finder.openTerminalHere()
+		case .copyFolderPath:
+			finder.copyFolderPath()
+		case .toggleHiddenFiles:
+			finder.toggleHiddenFiles()
 		}
 	}
 

@@ -1,38 +1,16 @@
+import DVDaemonShared
 import Foundation
 
-let configDirectory = NSHomeDirectory() + "/.config/dvdaemon"
-let configPath = configDirectory + "/config.json"
 let legacyConfigPath = NSHomeDirectory() + "/.config/winzoom/config.json"
-let maxConfigBytes = 64 * 1024
 
 // One property per handler section.
 struct AppConfig {
 	var zoom = ZoomConfig()
 	var hotkeys = HotkeyConfig()
+	var finder = FinderConfig()
 
 	var summary: String {
-		"zoom: \(zoom.summary)\nhotkeys: \(hotkeys.summary)"
-	}
-}
-
-struct ConfigError: Error {
-	let reason: String
-}
-
-func warnUnknownKeys(_ object: [String: Any], known: Set<String>, in section: String, _ warnings: inout [String]) {
-	for key in object.keys.sorted() where !known.contains(key) {
-		warnings.append("unknown key \"\(section)\(key)\" ignored")
-	}
-}
-
-func decodeSection<T: Decodable>(_ type: T.Type, _ object: [String: Any], _ name: String) throws -> T {
-	do {
-		let data = try JSONSerialization.data(withJSONObject: object)
-		return try JSONDecoder().decode(type, from: data)
-	} catch let DecodingError.typeMismatch(_, context), let DecodingError.valueNotFound(_, context),
-		let DecodingError.dataCorrupted(context) {
-		let field = context.codingPath.map { $0.stringValue }.joined(separator: ".")
-		throw ConfigError(reason: "invalid value at \(name).\(field)")
+		"zoom: \(zoom.summary)\nhotkeys: \(hotkeys.summary)\nfinder: \(finder.summary)"
 	}
 }
 
@@ -51,7 +29,7 @@ func parseConfig(_ data: Data) throws -> (config: AppConfig, warnings: [String])
 	}
 	var config = AppConfig()
 	var warnings: [String] = []
-	warnUnknownKeys(root, known: ["version", "zoom", "hotkeys"], in: "", &warnings)
+	warnUnknownKeys(root, known: ["version", "zoom", "hotkeys", "finder"], in: "", &warnings)
 	if let version = root["version"], (version as? NSNumber)?.doubleValue != 1 {
 		throw ConfigError(reason: "version must be 1")
 	}
@@ -61,25 +39,14 @@ func parseConfig(_ data: Data) throws -> (config: AppConfig, warnings: [String])
 	if let object = try section(root, "hotkeys") {
 		config.hotkeys = try HotkeyConfig.parse(object, &warnings)
 	}
+	if let object = try section(root, "finder") {
+		config.finder = try FinderConfig.parse(object, &warnings)
+	}
 	return (config, warnings)
 }
 
 func loadConfigFile() throws -> (config: AppConfig, warnings: [String]) {
-	var info = stat()
-	guard stat(configPath, &info) == 0 else {
-		throw ConfigError(reason: "file is missing or unreadable")
-	}
-	// Check the type before opening: reading a FIFO would block the event tap.
-	guard (info.st_mode & S_IFMT) == S_IFREG else {
-		throw ConfigError(reason: "not a regular file")
-	}
-	guard info.st_size <= off_t(maxConfigBytes) else {
-		throw ConfigError(reason: "file is larger than 64 KB")
-	}
-	guard let data = FileManager.default.contents(atPath: configPath) else {
-		throw ConfigError(reason: "file is unreadable")
-	}
-	return try parseConfig(data)
+	try parseConfig(readConfigData())
 }
 
 private func jsonLiteral(_ value: Any) -> String {
@@ -100,8 +67,13 @@ func initialConfigText(legacy: [String: Any]) -> String {
 		},
 		"hotkeys": {
 			"openSystemSettings": { "enabled": true, "keyCode": 1, "modifiers": ["control", "option", "command"] },
-			"quitAllApps": { "enabled": true, "keyCode": 12, "modifiers": ["control", "option", "command"] }
-		}
+			"quitAllApps": { "enabled": true, "keyCode": 12, "modifiers": ["control", "option", "command"] },
+			"newTextFile": { "enabled": false, "keyCode": 45, "modifiers": ["control", "option", "command"] },
+			"openTerminalHere": { "enabled": false, "keyCode": 31, "modifiers": ["control", "option", "command"] },
+			"copyFolderPath": { "enabled": false, "keyCode": 8, "modifiers": ["control", "option", "command"] },
+			"toggleHiddenFiles": { "enabled": false, "keyCode": 4, "modifiers": ["control", "option", "command"] }
+		},
+	\(FinderConfig.fileDefaults)
 	}
 
 	"""
@@ -110,6 +82,11 @@ func initialConfigText(legacy: [String: Any]) -> String {
 // Creates the file only if nothing is there. Never overwrites.
 @discardableResult
 func createConfigIfMissing() -> Bool {
+	do {
+		try FileManager.default.createDirectory(atPath: templatesDirectory, withIntermediateDirectories: true)
+	} catch {
+		log("warning: cannot create \(templatesDirectory): \(error.localizedDescription)")
+	}
 	var info = stat()
 	if lstat(configPath, &info) == 0 {
 		return true

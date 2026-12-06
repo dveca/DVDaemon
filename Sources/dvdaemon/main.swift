@@ -1,3 +1,4 @@
+import DVDaemonShared
 import AppKit
 import ApplicationServices
 
@@ -47,11 +48,15 @@ default:
 verbose = option == "--verbose"
 
 // Register new handlers here.
-let router = EventRouter(handlers: [HotkeyHandler(), ZoomHandler()])
+let finderActions = FinderActions()
+let router = EventRouter(handlers: [HotkeyHandler(finder: finderActions), ZoomHandler()])
 
 // Load before the permission check so the file exists even on a failed first run.
 createConfigIfMissing()
-let watcher = ConfigWatcher { router.apply($0) }
+let watcher = ConfigWatcher {
+	router.apply($0)
+	finderActions.apply($0.finder)
+}
 watcher.start()
 
 // SIGTERM and Ctrl+C exit with status 0, so launchd does not treat them as a crash.
@@ -62,6 +67,10 @@ let signalSources: [DispatchSourceSignal] = [SIGTERM, SIGINT].map { number in
 	source.resume()
 	return source
 }
+
+// A real AppKit run loop keeps NSWorkspace.frontmostApplication current.
+let application = NSApplication.shared
+application.setActivationPolicy(.prohibited)
 
 // Only an interactive run may show permission prompts; launchd runs have no TTY.
 let interactive = isatty(STDIN_FILENO) != 0
@@ -76,18 +85,37 @@ if !CGPreflightListenEventAccess() {
 	log("Input Monitoring \(CGRequestListenEventAccess() ? "granted" : "not granted yet")")
 }
 
-// A failure exit lets KeepAlive retry with a fresh process after ThrottleInterval.
-if !trusted {
-	log("Accessibility permission is missing (System Settings > Privacy & Security); exiting")
-	exit(1)
-}
-if !router.start() {
-	log("cannot create the event tap; enable Accessibility and Input Monitoring; exiting")
-	exit(1)
-}
+// Only the LaunchAgent owns the Mach service. It listens before the permission
+// checks, so a Finder request is answered even while permissions are missing.
+let bridge = interactive ? nil : FinderBridgeListener(actions: finderActions)
+bridge?.start()
 
-// A real AppKit run loop keeps NSWorkspace.frontmostApplication current.
-let application = NSApplication.shared
-application.setActivationPolicy(.prohibited)
-log(interactive ? "running; press Ctrl+C to stop" : "running")
+// A failure exit lets KeepAlive retry with a fresh process after ThrottleInterval.
+var retryTimer: DispatchSourceTimer?
+var problem: String?
+if !trusted {
+	problem = "Accessibility permission is missing (System Settings > Privacy & Security)"
+} else if !router.start() {
+	problem = "cannot create the event tap; enable Accessibility and Input Monitoring"
+}
+if let problem = problem {
+	if interactive {
+		log("\(problem); exiting")
+		exit(1)
+	}
+	log("\(problem); serving Finder requests only")
+	// Without Accessibility, wait for the grant. Otherwise retry later.
+	let timer = DispatchSource.makeTimerSource(queue: .main)
+	timer.schedule(deadline: .now() + (trusted ? 30 : 5), repeating: 5)
+	timer.setEventHandler {
+		if trusted || AXIsProcessTrusted() {
+			log("restarting to retry the event tap")
+			exit(1)
+		}
+	}
+	timer.resume()
+	retryTimer = timer
+} else {
+	log(interactive ? "running; press Ctrl+C to stop" : "running")
+}
 application.run()

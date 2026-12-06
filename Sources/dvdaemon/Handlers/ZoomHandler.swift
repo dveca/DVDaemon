@@ -1,3 +1,4 @@
+import DVDaemonShared
 import AppKit
 import CoreGraphics
 

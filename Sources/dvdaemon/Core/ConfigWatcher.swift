@@ -1,3 +1,4 @@
+import DVDaemonShared
 import Foundation
 
 // Polls the file identity once per second. This covers atomic saves, in-place

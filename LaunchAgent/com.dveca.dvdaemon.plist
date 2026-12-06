@@ -8,6 +8,12 @@
 	<array>
 		<string>/usr/local/bin/dvdaemon</string>
 	</array>
+	<!-- The Finder extension connects here; launchd starts dvdaemon on demand. -->
+	<key>MachServices</key>
+	<dict>
+		<key>com.dveca.dvdaemon.finder</key>
+		<true/>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<!-- Restart after a failure only; a clean exit (status 0) stays stopped. -->

@@ -1,0 +1,209 @@
+import AppKit
+
+public enum NewFileType: String, CaseIterable, Codable {
+	case txt, md, rtf, sh, lua, swift, zip
+
+	public var title: String {
+		switch self {
+		case .txt: return "Plain Text (.txt)"
+		case .md: return "Markdown (.md)"
+		case .rtf: return "Rich Text (.rtf)"
+		case .sh: return "Shell Script (.sh)"
+		case .lua: return "Lua Script (.lua)"
+		case .swift: return "Swift Script (.swift)"
+		case .zip: return "Empty ZIP Archive (.zip)"
+		}
+	}
+}
+
+// Apps that can open a folder.
+public enum OpenApp: String, CaseIterable, Codable {
+	case terminal, vscode, xcode
+
+	public func bundleID(terminal: String) -> String {
+		switch self {
+		case .terminal: return terminal
+		case .vscode: return "com.microsoft.VSCode"
+		case .xcode: return "com.apple.dt.Xcode"
+		}
+	}
+}
+
+// A user-defined Open Here entry. "app" is a name, bundle identifier or .app path.
+public struct CustomApp: Codable, Equatable {
+	public var label: String
+	public var app: String
+
+	// Nil if the app is not installed.
+	public func applicationURL() -> URL? {
+		let path = (app as NSString).expandingTildeInPath
+		if app.hasPrefix("/") || app.hasPrefix("~/") {
+			// "~" would be the container inside the sandbox.
+			let full = app.hasPrefix("~/") ? realHomeDirectory() + app.dropFirst() : path
+			return full.hasSuffix(".app") && FileManager.default.fileExists(atPath: full)
+				? URL(fileURLWithPath: full, isDirectory: true) : nil
+		}
+		let name = app.hasSuffix(".app") ? app : app + ".app"
+		for folder in ["/Applications", "/Applications/Utilities", "/System/Applications",
+			"/System/Applications/Utilities", realHomeDirectory() + "/Applications"] {
+			let full = folder + "/" + name
+			if FileManager.default.fileExists(atPath: full) {
+				return URL(fileURLWithPath: full, isDirectory: true)
+			}
+		}
+		return NSWorkspace.shared.urlForApplication(withBundleIdentifier: app)
+	}
+}
+
+public enum OpenEntry: Equatable {
+	case builtin(OpenApp)
+	case custom(CustomApp)
+
+	var summary: String {
+		switch self {
+		case .builtin(let app): return app.rawValue
+		case .custom(let custom):
+			let missing = custom.applicationURL() == nil ? " (not installed)" : ""
+			return "\"\(custom.label)\" -> \(custom.app)\(missing)"
+		}
+	}
+}
+
+// The "finder" section of config.json. Every key is optional.
+public struct FinderConfig {
+	public var enabled = true
+	public var newFileEnabled = true
+	public var newFileTypes = NewFileType.allCases
+	public var renameAfterCreate = true
+	public var executableScripts = true
+	public var openHereEnabled = true
+	public var terminalBundleID = "com.apple.Terminal"
+	public var openApps = OpenApp.allCases.map(OpenEntry.builtin)
+	public var copyPath = true
+	public var pasteAsFile = true
+	public var links = true
+	public var toggleHiddenFiles = true
+
+	public init() {}
+
+	// As written to a new config file.
+	public static let fileDefaults = """
+		"finder": {
+			"enabled": true,
+			"newFile": { "enabled": true, "types": ["txt", "md", "rtf", "sh", "lua", "swift", "zip"], "renameAfterCreate": true, "executableScripts": true },
+			"openHere": { "enabled": true, "terminalBundleID": "com.apple.Terminal", "apps": ["terminal", "vscode", "xcode"] },
+			"copyPath": true,
+			"pasteAsFile": true,
+			"links": true,
+			"toggleHiddenFiles": true
+		}
+	"""
+
+	public var summary: String {
+		"enabled=\(enabled) newFile=\(newFileEnabled ? newFileTypes.map { $0.rawValue }.joined(separator: ",") : "off")"
+			+ " renameAfterCreate=\(renameAfterCreate) executableScripts=\(executableScripts)"
+			+ " openHere=\(openHereEnabled ? openApps.map { $0.summary }.joined(separator: ", ") : "off")"
+			+ " terminal=\(terminalBundleID) copyPath=\(copyPath) pasteAsFile=\(pasteAsFile)"
+			+ " links=\(links) toggleHiddenFiles=\(toggleHiddenFiles)"
+	}
+
+	// A shorthand string or a { "label", "app" } object.
+	private enum Entry: Decodable {
+		case name(String)
+		case custom(CustomApp)
+
+		init(from decoder: Decoder) throws {
+			if let name = try? decoder.singleValueContainer().decode(String.self) {
+				self = .name(name)
+			} else {
+				self = .custom(try CustomApp(from: decoder))
+			}
+		}
+	}
+
+	private struct Raw: Decodable {
+		struct NewFile: Decodable {
+			var enabled: Bool?
+			var types: [String]?
+			var renameAfterCreate: Bool?
+			var executableScripts: Bool?
+		}
+		struct OpenHere: Decodable {
+			var enabled: Bool?
+			var terminalBundleID: String?
+			var apps: [Entry]?
+		}
+		var enabled: Bool?
+		var newFile: NewFile?
+		var openHere: OpenHere?
+		var copyPath: Bool?
+		var pasteAsFile: Bool?
+		var links: Bool?
+		var toggleHiddenFiles: Bool?
+	}
+
+	private static func values<T: RawRepresentable>(_ names: [String], _ field: String) throws -> [T] where T.RawValue == String {
+		try names.map { name in
+			guard let value = T(rawValue: name) else {
+				throw ConfigError(reason: "\(field): unknown entry \"\(name)\"")
+			}
+			return value
+		}
+	}
+
+	public static func parse(_ object: [String: Any], _ warnings: inout [String]) throws -> FinderConfig {
+		warnUnknownKeys(object, known: ["enabled", "newFile", "openHere", "copyPath", "pasteAsFile", "links",
+			"toggleHiddenFiles"], in: "finder.", &warnings)
+		if let nested = object["newFile"] as? [String: Any] {
+			warnUnknownKeys(nested, known: ["enabled", "types", "renameAfterCreate", "executableScripts"],
+				in: "finder.newFile.", &warnings)
+		}
+		if let nested = object["openHere"] as? [String: Any] {
+			warnUnknownKeys(nested, known: ["enabled", "terminalBundleID", "apps"], in: "finder.openHere.", &warnings)
+		}
+		let raw = try decodeSection(Raw.self, object, "finder")
+		var config = FinderConfig()
+		config.enabled = raw.enabled ?? config.enabled
+		config.newFileEnabled = raw.newFile?.enabled ?? config.newFileEnabled
+		if let types = raw.newFile?.types {
+			config.newFileTypes = try values(types, "finder.newFile.types")
+		}
+		config.renameAfterCreate = raw.newFile?.renameAfterCreate ?? config.renameAfterCreate
+		config.executableScripts = raw.newFile?.executableScripts ?? config.executableScripts
+		config.openHereEnabled = raw.openHere?.enabled ?? config.openHereEnabled
+		config.terminalBundleID = raw.openHere?.terminalBundleID ?? config.terminalBundleID
+		if let apps = raw.openHere?.apps {
+			config.openApps = try apps.map { entry in
+				switch entry {
+				case .name(let name):
+					let found: [OpenApp] = try values([name], "finder.openHere.apps")
+					return .builtin(found[0])
+				case .custom(let custom):
+					guard !custom.label.isEmpty, !custom.app.isEmpty else {
+						throw ConfigError(reason: "finder.openHere.apps: \"label\" and \"app\" must not be empty")
+					}
+					return .custom(custom)
+				}
+			}
+			let objects = (object["openHere"] as? [String: Any])?["apps"] as? [Any] ?? []
+			for case let entry as [String: Any] in objects {
+				warnUnknownKeys(entry, known: ["label", "app"], in: "finder.openHere.apps[].", &warnings)
+			}
+		}
+		config.copyPath = raw.copyPath ?? config.copyPath
+		config.pasteAsFile = raw.pasteAsFile ?? config.pasteAsFile
+		config.links = raw.links ?? config.links
+		config.toggleHiddenFiles = raw.toggleHiddenFiles ?? config.toggleHiddenFiles
+		return config
+	}
+
+	// Reads only the finder section. Used by the extension; nil if unusable.
+	public static func load() -> FinderConfig? {
+		guard let data = try? readConfigData(),
+			let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+		guard let value = root["finder"], !(value is NSNull) else { return FinderConfig() }
+		var warnings: [String] = []
+		guard let object = value as? [String: Any] else { return nil }
+		return try? parse(object, &warnings)
+	}
+}
